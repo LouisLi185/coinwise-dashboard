@@ -10,9 +10,9 @@ Live demo: https://louisli185.github.io/coinwise-dashboard/
 
 - **Count Coins** — counts and totals per denomination, value-distribution bars, savings goal with progress (tie it to a real wish — bubble tea, cinema ticket…), per-day history (saved in the browser)
 - **Maths Challenge** — "Can you make HK$14?" game whose numbers are drawn from your own bank total — the more you sort, the bigger the challenges
-- **AI Money Coach** — offline local-maths answers (always works) + optional DeepSeek via Poe backend with automatic fallback; one-step challenge hints (never the answer) and kid-friendly explanations of the science inside the machine
+- **AI Money Coach** — offline local-maths answers (always works) + optional DeepSeek API backend with automatic fallback; one-step challenge hints (never the answer) and kid-friendly explanations of the science inside the machine
 - **Coin sounds** — synthesized coin "clinks" with a different pitch per denomination, no audio files
-- **Real (Arduino) mode** — Web Serial connection, machine states (READY / WEIGHING / SORTING / ERROR), live weight readout, 60-point sparkline, and a weight-band axis showing the recognised ranges
+- **Real (Arduino) mode** — Web Serial connection, machine states (READY / WEIGHING / SORTING / ERROR), live weight readout, 60-point sparkline, a weight-band axis showing the recognised ranges, and one-click **Zero / Read / Release** controls (send `t` / `w` / `d` to the board)
 - **Simulator** — test the whole serial pipeline without hardware ("Arduino messages" panel at the bottom)
 
 ## Running
@@ -33,13 +33,13 @@ One message per line, newline-terminated. `parseArduinoLine` in `index.html` acc
 | `2` | bare integer in [1, 2, 5] = coin |
 | `8.41` | any other bare number = weight |
 | `READY` / `ERROR` / ... | bare status word (REJECT maps to ERROR) |
+| `READ,raw=-49707,g=0.02,span=0.02,stable=1` | plain-text reading line from the sketch (`g` = grams, `span` = sample spread, `stable` = settled flag) |
 
-If the firmware never sends status lines, the page auto-advances WEIGHING → SORTING → READY on its own.
+The page normally waits for the board's own READY before accepting the next coin (the real machine takes ≈8 s to route, sweep and re-arm); a 15 s timer acts only as a safety net if the board goes quiet.
 
 ## Files
 
-- `index.html` — current dashboard (v3)
-- `INT4089-v2.html` — earlier working draft, kept for reference
+- `index.html` — current dashboard (v4; earlier drafts are kept in the project workspace, not this repo)
 
 ## Updating the site
 

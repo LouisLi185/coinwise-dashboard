@@ -153,7 +153,8 @@
     font-family: var(--font-mono); font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
     text-align: center; padding: 10px; border-radius: 10px; font-size: clamp(14px, 1.4vw, 19px); color: var(--muted); background: #eef1f6;
   }
-  .machine-state.st-ready { color: var(--good); background: var(--good-bg); }
+  .machine-state.st-ready { color: var(--good); background: var(--good-bg); animation: readyPulse 1.4s ease-in-out infinite; }
+  @keyframes readyPulse { 0%,100% { box-shadow: 0 0 0 0 rgba(23,138,82,.35); } 50% { box-shadow: 0 0 0 7px rgba(23,138,82,0); } }
   .machine-state.st-busy { color: var(--warn); background: var(--warn-bg); }
   .machine-state.st-error { color: var(--bad); background: var(--bad-bg); }
 
@@ -424,6 +425,9 @@
         <option value="115200" selected>115200 baud</option>
       </select>
       <button class="btn" id="connectBtn">Connect Arduino</button>
+      <button class="btn secondary" id="tareBtn" disabled title="Send t to the board - keep the pan empty">Zero (tare)</button>
+      <button class="btn secondary" id="readBtn" disabled title="Send w to the board - one reading now">Read (w)</button>
+      <button class="btn secondary" id="detachBtn" disabled title="Send d - release the chute servo">Release (d)</button>
     </div>
     <div class="machine-card">
       <div class="machine-state" id="machineState" aria-live="polite">Arduino not connected</div>
@@ -536,10 +540,10 @@
         <label for="coachBackend">Answer engine</label>
         <select id="coachBackend">
           <option value="offline">Offline (local maths + templates)</option>
-          <option value="poe">AI (DeepSeek via Poe)</option>
+          <option value="deepseek">AI (DeepSeek API)</option>
         </select>
-        <label for="coachToken">Poe API key</label>
-        <input type="password" id="coachToken" placeholder="Paste your Poe API key" autocomplete="off">
+        <label for="coachToken">DeepSeek API key</label>
+        <input type="password" id="coachToken" placeholder="Paste your DeepSeek API key" autocomplete="off">
         <div class="pop-note">The key is stored only in this browser and is visible to anyone who can open developer tools — use it for demos only.</div>
         <button class="btn" id="coachSave">Save settings</button>
       </div>
@@ -561,7 +565,7 @@
     </form>
     <details class="hood">
       <summary>Under the hood (for teachers and students)</summary>
-      <p>Offline mode: the page does the maths itself — your savings, goal, challenge hints and a small price list — and fills in a template answer. AI mode sends a short prompt with the same numbers to DeepSeek (via Poe) and shows its reply. If the AI is unreachable, the offline answer is always available.</p>
+      <p>Offline mode: the page does the maths itself — your savings, goal, challenge hints and a small price list — and fills in a template answer. AI mode sends a short prompt with the same numbers to DeepSeek and shows its reply. If the AI is unreachable, the offline answer is always available.</p>
       <p>Voice: the 🎤 button and the 🔊 read-aloud use the browser's built-in speech engine (Web Speech API) — no extra keys needed. Voice recognition works in Chrome and Edge; if you ask by voice, the answer is read back to you.</p>
       <p id="hoodState"></p>
     </details>
@@ -593,9 +597,9 @@
    ===================================================================== */
 const COINS = [1, 2, 5];                 // denominations the sorter recognises
 const COIN_META = {
-  1: { nominal: 7.10,  band: [6.60, 7.60] },    // HK$1 ≈ 7.1 g
-  2: { nominal: 8.41,  band: [7.91, 8.91] },    // HK$2 ≈ 8.4 g (scalloped edge)
-  5: { nominal: 13.50, band: [13.00, 14.00] },  // HK$5 ≈ 13.5 g (thick edge)
+  1: { nominal: 7.10,  band: [6.25, 8.00] },    // HK$1 6.25-8.00
+  2: { nominal: 8.41,  band: [8.10, 10.00] },   // HK$2 8.10-10.00
+  5: { nominal: 13.50, band: [10.72, 15.98] },  // HK$5 10.72-15.98
 };
 const WEIGHT_MIN = 5, WEIGHT_MAX = 16;  // range shown on the weight axis
 const TARGET_MIN = 2, TARGET_MAX = 30;  // Maths Challenge questions are drawn from the piggy-bank total; TARGET_MAX caps them
@@ -608,7 +612,7 @@ const PRICES = [                        // used by the offline money coach
   { name: "video game",    price: 400 },
 ];
 const HISTORY_DAYS = 30;
-const POE_BOT = "DeepSeek-R1";          // Poe bot name for the AI coach
+const DEEPSEEK_MODEL = "deepseek-chat";    // DeepSeek API model for the AI coach
 const LS = { goal: "cw.goal", goalItem: "cw.goalItem", history: "cw.history", coach: "cw.coach", sound: "cw.sound" };
 
 /* =====================================================================
@@ -632,8 +636,21 @@ function parseArduinoLine(line) {
       if (m.type === "coin")   return { kind: "coin", value: Number(m.value) };
       if (m.type === "weight") return { kind: "weight", value: Number(m.value ?? m.grams ?? m.g) };
       if (m.type === "status") return { kind: "status", value: String(m.value ?? m.state).toUpperCase() };
+      if (m.type === "ping")   return { kind: "ping" };
       if (m.type === "reject" || m.type === "error") return { kind: "status", value: "ERROR" };
     } catch (e) { /* not valid JSON — fall through */ }
+    return null;
+  }
+
+  // Plain-text reading line from the sketch:  READ,raw=-49707,g=0.02,span=0.02,stable=1
+  if (text.startsWith("READ,")) {
+    const kv = {};
+    text.split(",").slice(1).forEach(part => {
+      const eq = part.indexOf("=");
+      if (eq > 0) kv[part.slice(0, eq).trim()] = part.slice(eq + 1).trim();
+    });
+    const grams = parseFloat(kv.g);
+    if (isFinite(grams)) return { kind: "weight", value: grams };
     return null;
   }
 
@@ -679,6 +696,7 @@ let history = {};
 try { history = JSON.parse(localStorage.getItem(LS.history) || "{}"); } catch (e) {}
 let coach = { backend: "offline", token: "" };
 try { coach = Object.assign(coach, JSON.parse(localStorage.getItem(LS.coach) || "{}")); } catch (e) {}
+if (coach.backend === "poe") coach.backend = "deepseek";   // migrate from the retired Poe backend
 let coachLastPrompt = "";
 
 const $ = id => document.getElementById(id);
@@ -1047,7 +1065,10 @@ function handleCoin(value) {
   showDetected(value);
   insertCoin(value, "arduino");
   setMachine("SORTING");
-  machine.timer = setTimeout(() => setMachine("READY"), 1600);
+  // Do NOT flip to READY after 1.6 s: the machine needs ~8 s to route, sweep
+  // and re-arm. The Uno sends its own READY when it can really take a coin.
+  // This long timer is only a safety net if the Uno goes quiet.
+  machine.timer = setTimeout(() => setMachine("READY"), 15000);
 }
 
 function handleStatus(s) {
@@ -1197,7 +1218,7 @@ document.addEventListener("keydown", e => {
 });
 
 /* =====================================================================
-   AI MONEY COACH — offline maths + templates, optional DeepSeek via Poe
+   AI MONEY COACH — offline maths + templates, optional DeepSeek API
    ===================================================================== */
 const TIPS = [
   "Pay yourself first: put coins aside before you spend the rest.",
@@ -1275,22 +1296,34 @@ async function callCoachLLM(question, savings) {
   const prompt = `The student has saved HK$${savings}${goal ? ` and their goal is HK$${goal}${goalItem ? ` (saving for a ${goalItem})` : ""}` : ""}.${challengeTarget ? ` They are also playing the Maths Challenge: target HK$${challengeTarget}, made HK$${total(state.challenge)} so far.` : ""} Question: ${question}`;
   coachLastPrompt = prompt;
   renderCoach();
-  // Verify endpoint shape against the current Poe API docs.
-  const res = await fetch("https://api.poe.com/bot/" + encodeURIComponent(POE_BOT), {
-    method: "POST",
-    headers: { "Authorization": "Bearer " + coach.token, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      bot: POE_BOT,
-      messages: [
-        { role: "system", content: "You are CoinWise Coach, a friendly coach for Hong Kong primary students using a coin-sorting machine. Help with three things: (1) money and savings advice; (2) ONE-step hints for the Maths Challenge — never reveal the full answer unless the student asks twice; (3) explain the science of coins and the machine in simple, fun language (the $2 coin's scalloped edge helps visually impaired people feel it; the machine identifies coins by weight using an HX711 load cell and weight bands; unknown weights stop the machine as a fail-safe). Keep answers under 70 words, encouraging and practical. Use HKD." },
-        { role: "user", content: prompt }
-      ]
-    })
-  });
-  if (!res.ok) throw new Error("HTTP " + res.status);
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), 45000);   // demo-safe: stop waiting after 45 s
+  let res;
+  try {
+    res = await fetch("https://api.deepseek.com/chat/completions", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + coach.token, "Content-Type": "application/json" },
+      signal: ac.signal,
+      body: JSON.stringify({
+        model: DEEPSEEK_MODEL,
+        messages: [
+          { role: "system", content: "You are CoinWise Coach, a friendly coach for Hong Kong primary students using a coin-sorting machine. Help with three things: (1) money and savings advice; (2) ONE-step hints for the Maths Challenge — never reveal the full answer unless the student asks twice; (3) explain the science of coins and the machine in simple, fun language (the $2 coin's scalloped edge helps visually impaired people feel it; the machine identifies coins by weight using an HX711 load cell and weight bands; unknown weights stop the machine as a fail-safe). Keep answers under 70 words, encouraging and practical. Use HKD." },
+          { role: "user", content: prompt }
+        ],
+        stream: false,
+        max_tokens: 300
+      })
+    });
+  } finally { clearTimeout(t); }
+  if (!res.ok) {
+    let detail = "";
+    try { detail = ((await res.json()).error || {}).message || ""; } catch (e) {}
+    throw new Error("HTTP " + res.status + (detail ? " — " + detail : ""));
+  }
   const data = await res.json();
-  return data.text || (data.response && data.response.text) ||
-         (Array.isArray(data.messages) && data.messages[data.messages.length - 1].text) || "";
+  const text = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "";
+  if (!text) throw new Error("empty AI reply");
+  return text;
 }
 
 /* =====================================================================
@@ -1399,28 +1432,28 @@ function coachAsk(q, label, raw, speak) {
   const savings = total(state.demo);
   addChat("user", label);
   const qText = raw ?? q;
-  if (coach.backend === "poe" && coach.token) {
+  if (coach.backend === "deepseek" && coach.token) {
     const note = addChat("note", "Asking the AI coach…");
     callCoachLLM(qText, savings).then(text => {
       if (text) {
         note.remove();
         const m = addChat("bot", escapeHtml(text).replace(/\n/g, "<br>"));
-        addChat("note", "Answered by the AI coach (DeepSeek via Poe).");
+        addChat("note", "Answered by the AI coach (DeepSeek).");
         if (speak) speakMsg(m);
       } else {
         note.textContent = "AI coach returned an empty answer — showing the offline answer instead.";
         const m = addChat("bot", answerOffline(q, savings));
         if (speak) speakMsg(m);
       }
-    }).catch(() => {
-      note.textContent = "AI coach unreachable — showing the offline answer instead.";
+    }).catch(err => {
+      note.textContent = "AI coach unreachable" + (err && err.message ? " (" + err.message + ")" : "") + " — showing the offline answer instead.";
       const m = addChat("bot", answerOffline(q, savings));
       if (speak) speakMsg(m);
     });
   } else {
     const key = routeOffline(qText) || q;
     const m = addChat("bot", answerOffline(key, savings));
-    if (qText !== q) addChat("note", "Offline mode: local maths + templates. Enable the AI coach with the gear button.");
+    if (qText !== q) addChat("note", coach.backend === "poe" ? "No DeepSeek API key saved — using offline answers. Add the key with the gear button." : "Offline mode: local maths + templates. Enable the AI coach with the gear button.");
     if (speak) speakMsg(m);
   }
 }
@@ -1459,7 +1492,7 @@ $("coachSave").addEventListener("click", () => {
   coach.token = $("coachToken").value.trim();
   try { localStorage.setItem(LS.coach, JSON.stringify(coach)); } catch (e) {}
   $("coachPopover").classList.add("hidden");
-  addChat("note", coach.backend === "poe" && coach.token ? "AI coach enabled." : "Offline coach enabled.");
+  addChat("note", coach.backend === "deepseek" && coach.token ? "AI coach enabled." : "Offline coach enabled.");
   renderCoach();
 });
 
@@ -1476,9 +1509,11 @@ function log(msg, cls) {
   box.scrollTop = box.scrollHeight;
 }
 function handleSerialLine(line) {
-  log("← " + line);
   const act = parseArduinoLine(line);
+  if (act && act.kind === "ping") { markBoardAlive(); return; }
+  log("← " + line);
   if (!act) return;
+  markBoardAlive();
   if (act.kind === "coin") handleCoin(act.value);
   else if (act.kind === "weight") handleWeight(act.value);
   else handleStatus(act.value);
@@ -1526,16 +1561,73 @@ if (!("serial" in navigator)) {
   });
 }
 
+let boardSeen = false, boardTimer = null;
+function waitForBoard(ms) {
+  boardSeen = false;
+  clearTimeout(boardTimer);
+  boardTimer = setTimeout(() => {
+    if (!boardSeen && port) {
+      log("Opened the port but the board never sent anything. Wrong port, or the sketch is not running.", "err");
+      setSerialStatus("Port opened but no data - wrong port?", false);
+      setMachine("DISCONNECTED");
+    }
+  }, ms);
+}
+function markBoardAlive() {
+  if (!port) return;              // virtual coins / simulator: nothing to connect
+  if (boardSeen) return;
+  boardSeen = true;
+  clearTimeout(boardTimer);
+  setSerialStatus("Arduino connected", true);
+  $("tareBtn").disabled = false;
+  $("readBtn").disabled = false;
+  $("detachBtn").disabled = false;
+  log("Board is talking - connected.", "ok");
+  setMachine("READY");
+}
+
+// Send one command line to the board (the sketch reads lines terminated by \n).
+async function sendCmd(cmd) {
+  if (!port || !port.writable) { log("Not connected - connect the Arduino first.", "err"); return false; }
+  try {
+    const w = port.writable.getWriter();
+    await w.write(new TextEncoder().encode(cmd + "\n"));
+    w.releaseLock();
+    log("\u2192 " + cmd, "ok");
+    return true;
+  } catch (e) {
+    log("Could not send: " + e.message, "err");
+    return false;
+  }
+}
+
+$("detachBtn").addEventListener("click", async () => {
+  await sendCmd("d");
+  log("Chute released. The sweeper arm stays held up.", "ok");
+});
+
+$("readBtn").addEventListener("click", async () => {
+  await sendCmd("w");
+});
+
+$("tareBtn").addEventListener("click", async () => {
+  if (await sendCmd("t")) {
+    machine.weight = null;
+    machine.weightHistory = [];
+    log("Tare sent. Keep the pan empty for a second.", "ok");
+  }
+});
+
 async function connect() {
   try {
     port = await navigator.serial.requestPort();
     const baudRate = Number($("baud").value);
     await port.open({ baudRate });
-    setSerialStatus("Arduino connected", true);
-    log(`Connected at ${baudRate} baud.`, "ok");
-    setMachine("READY");
+    log(`Port opened at ${baudRate} baud - waiting for the board...`);
+    setSerialStatus("Port opened - waiting for the board...", false);
     keepReading = true;
     readLoopDone = readLoop();
+    waitForBoard(6000);
   } catch (err) {
     if (err.name !== "NotFoundError") log("Could not connect: " + err.message, "err");
     port = null;
@@ -1578,7 +1670,7 @@ async function disconnect() {
   log("Disconnected.");
   cleanup();
 }
-function cleanup() { port = null; reader = null; keepReading = false; setSerialStatus("Arduino not connected", false); setMachine("DISCONNECTED"); }
+function cleanup() { port = null; reader = null; keepReading = false; boardSeen = false; clearTimeout(boardTimer); $("tareBtn").disabled = true; $("readBtn").disabled = true; $("detachBtn").disabled = true; setSerialStatus("Arduino not connected", false); setMachine("DISCONNECTED"); }
 
 /* =====================================================================
    START
